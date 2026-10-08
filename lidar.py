@@ -16,14 +16,12 @@ import open3d as o3d
 
 
 def build_scene(mesh):
-    """Build an Embree-backed raycasting scene from a legacy triangle mesh."""
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
     return scene
 
 
 def bounding_sphere(mesh):
-    """Return (center, radius) of the mesh axis-aligned bounding sphere."""
     bb = mesh.get_axis_aligned_bounding_box()
     center = np.asarray(bb.get_center())
     radius = 0.5 * float(np.linalg.norm(bb.get_extent()))
@@ -32,12 +30,6 @@ def bounding_sphere(mesh):
 
 def make_rays(origin, channels, h_res, vfov_min_deg, vfov_max_deg,
               h_fov_deg=360.0):
-    """Generate rays for a spinning LiDAR at `origin`.
-
-    Returns:
-        rays: (N, 6) float32 array of [ox, oy, oz, dx, dy, dz], unit directions.
-        shape: (channels, h_res) so results can be indexed per beam / azimuth.
-    """
     elev = np.deg2rad(np.linspace(vfov_min_deg, vfov_max_deg, channels))
     az = np.deg2rad(np.linspace(0.0, h_fov_deg, h_res, endpoint=False))
     elev_g, az_g = np.meshgrid(elev, az, indexing="ij")  # rows=beam, cols=az
@@ -50,36 +42,26 @@ def make_rays(origin, channels, h_res, vfov_min_deg, vfov_max_deg,
 
 
 def fibonacci_sphere(n):
-    """`n` roughly-even unit vectors on a sphere (deterministic spiral)."""
     i = np.arange(n) + 0.5
-    phi = np.arccos(1.0 - 2.0 * i / n)            # polar angle
-    theta = np.pi * (1.0 + 5.0 ** 0.5) * i        # golden-angle azimuth
+    phi = np.arccos(1.0 - 2.0 * i / n)
+    theta = np.pi * (1.0 + 5.0 ** 0.5) * i
     return np.stack([np.sin(phi) * np.cos(theta),
                      np.sin(phi) * np.sin(theta),
                      np.cos(phi)], axis=1)
 
 
 def station_origins(center, radius, stations, dist_mult=2.5):
-    """Viewpoints on a sphere around the object, all outside it."""
     return center[None, :] + fibonacci_sphere(stations) * radius * dist_mult
 
 
 def make_station_rays(origin, center, radius, grid, margin_deg=8.0):
-    """Perspective ray grid from `origin` aimed at the object.
-
-    Casts a `grid` x `grid` frustum whose half-angle covers the bounding sphere
-    (radius around center) plus a margin, so the object is fully framed.
-    Returns (grid*grid, 6) float32 rays.
-    """
     origin = np.asarray(origin, np.float64)
     center = np.asarray(center, np.float64)
     fwd = center - origin
     dist = np.linalg.norm(fwd)
     fwd = fwd / dist
-    # half-angle subtended by the bounding sphere, plus a safety margin
     half = np.arcsin(np.clip(radius / dist, 0.0, 1.0)) + np.deg2rad(margin_deg)
     t = np.tan(half)
-    # camera basis; flip the reference up when looking straight down/up
     up = np.array([0.0, 0.0, 1.0])
     if abs(np.dot(fwd, up)) > 0.99:
         up = np.array([0.0, 1.0, 0.0])
@@ -97,11 +79,6 @@ def make_station_rays(origin, center, radius, grid, margin_deg=8.0):
 
 
 def cast(scene, rays, max_range):
-    """Cast rays against the scene.
-
-    Returns points, distances t, directions, surface normals, and a valid mask
-    (finite hit within max_range).
-    """
     ans = scene.cast_rays(o3d.core.Tensor(rays, dtype=o3d.core.Dtype.Float32))
     t = ans["t_hit"].numpy()
     normals = ans["primitive_normals"].numpy()
@@ -113,14 +90,6 @@ def cast(scene, rays, max_range):
 
 def add_realism(points, t, dirs, normals, valid, range_noise, drop_prob,
                 rng=None, normalize=True):
-    """Turn perfect ray-cast returns into messy, real-looking ones.
-
-    range_noise: stddev of along-beam distance jitter, in meters.
-    drop_prob:   fraction of returns to randomly discard (dark/specular/far).
-    normalize:   scale intensity to [0, 1]. Disable when accumulating across
-                 stations so a single global scale can be applied at the end.
-    Returns kept points (M, 3) float32 and intensities (M,) float32.
-    """
     if rng is None:
         rng = np.random.default_rng()
 
@@ -138,10 +107,9 @@ def add_realism(points, t, dirs, normals, valid, range_noise, drop_prob,
     if range_noise > 0.0:
         ti = ti + rng.normal(0.0, range_noise, ti.shape)
 
-    # move the point along its beam by the noisy distance delta
     pts = points[idx] + d * (ti - t0)[:, None]
 
-    # intensity: brighter for head-on hits and closer ranges (inverse square)
+    # intensity: brighter for head-on hits and closer ranges
     cos_inc = np.clip(np.abs(np.sum(-d * n, axis=1)), 0.0, 1.0)
     intensity = cos_inc / np.clip(ti, 1e-3, None) ** 2
     if normalize and intensity.max() > 0:
@@ -150,7 +118,6 @@ def add_realism(points, t, dirs, normals, valid, range_noise, drop_prob,
 
 
 def normalize_intensity(inten):
-    """Scale an intensity array to [0, 1]; safe on empty / all-zero input."""
     if inten.size == 0:
         return inten
     m = float(inten.max())
@@ -158,7 +125,6 @@ def normalize_intensity(inten):
 
 
 def voxel_dedupe(pts, inten, voxel):
-    """Keep one return per voxel to thin out overlap between stations."""
     if voxel <= 0.0 or pts.shape[0] == 0:
         return pts, inten
     keys = np.floor(pts / voxel).astype(np.int64)
@@ -167,18 +133,11 @@ def voxel_dedupe(pts, inten, voxel):
 
 
 def coverage_range(center, radius, dist_mult=2.5):
-    """Max range that guarantees a station can reach the object's far side."""
     return radius * dist_mult + 2.2 * radius
 
 
 def scan_full(scene, mesh, stations, grid, range_noise, drop_prob,
               rng=None, voxel=0.0, dist_mult=2.5):
-    """Multi-station orbit scan: cover the whole outer surface.
-
-    Places `stations` viewpoints on a sphere around the object, casts a frustum
-    from each toward the object, and accumulates hits. Range is derived from the
-    geometry so every station reaches the far side. Optionally voxel-thinned.
-    """
     if rng is None:
         rng = np.random.default_rng(0)
     center, radius = bounding_sphere(mesh)
