@@ -3,13 +3,6 @@
 Upload a photogrammetric mesh, scan it to build a point cloud, tune realism with
 the knobs on the left, and export.
 
-Two scan modes:
-  - Full coverage (orbit): sensors are placed on a sphere around the object and
-    each looks inward, so the union of returns covers the entire outer surface.
-    This is the default, and is what you want for "scan the whole model".
-  - Single spinning sensor: one origin sweeping 360 in place. Kept for the live
-    beam aesthetic; it only sees surfaces facing that one point.
-Tick "Animate" before Ray cast to watch it build (sweep beam, or station hops).
 """
 import os
 import numpy as np
@@ -25,17 +18,16 @@ MESH_EXTS = (".ply", ".obj", ".stl", ".off", ".gltf", ".glb")
 class App:
     def __init__(self):
         self.mesh = None
-        self.scene_rc = None        # raycasting scene
-        self.last_points = None     # (M,3) for export / re-render
+        self.scene_rc = None
+        self.last_points = None
         self.last_intensity = None
         self.rng = np.random.default_rng(0)
-        self.center = np.zeros(3)   # model bbox center
-        self.diag = 1.0             # model diagonal, for scaling defaults
-        self._pending_bb = None     # deferred camera target (fixes cam warning)
+        self.center = np.zeros(3)
+        self.diag = 1.0
+        self._pending_bb = None
 
-        # animation state
         self.animating = False
-        self.anim_mode = None       # "sweep" or "stations"
+        self.anim_mode = None # "sweep" or "stations"
         self._acc_pts = []
         self._acc_int = []
         # sweep mode
@@ -44,7 +36,7 @@ class App:
         self.anim_origin = None
         self.anim_col = 0
         # station mode
-        self.stations = None        # (S,3) origins
+        self.stations = None # (S,3) origins
         self.station_idx = 0
         self.full_center = None
         self.full_radius = 1.0
@@ -55,7 +47,7 @@ class App:
         w = self.window
         em = w.theme.font_size
 
-        # 3D viewport (fills everything right of the panel)
+        # 3D viewport
         self.view = gui.SceneWidget()
         self.view.scene = rendering.Open3DScene(w.renderer)
         self.view.scene.set_background([0.08, 0.08, 0.09, 1.0])
@@ -115,7 +107,6 @@ class App:
         w.set_on_layout(self._on_layout)
         w.set_on_tick_event(self._on_tick)
 
-    # ---------- small helpers ----------
     def _slider(self, label, lo, hi, val, integer=False):
         self.panel.add_child(gui.Label(label))
         s = gui.Slider(gui.Slider.INT if integer else gui.Slider.DOUBLE)
@@ -143,7 +134,7 @@ class App:
                                    self._pending_bb.get_center())
             self._pending_bb = None
 
-    # ---------- model loading ----------
+    # model loading
     def _on_open(self):
         dlg = gui.FileDialog(gui.FileDialog.OPEN, "Choose a mesh",
                              self.window.theme)
@@ -175,7 +166,6 @@ class App:
         bb = mesh.get_axis_aligned_bounding_box()
         self.center = np.asarray(bb.get_center())
         self.diag = float(np.linalg.norm(bb.get_extent())) or 1.0
-        # auto-scale the single-sensor knobs to whatever units this model uses
         self.s_range.set_limits(0.01 * self.diag, 3.0 * self.diag)
         self.s_range.double_value = 1.5 * self.diag
         self.s_height.set_limits(-self.diag, self.diag)
@@ -186,12 +176,12 @@ class App:
         self.info.text = f"{len(mesh.triangles):,} triangles"
 
     def _sensor_origin(self):
-        # sit at the model centre; offset slider nudges it along the up axis
+        # sit at the model centre
         o = self.center.copy()
         o[2] += self.s_height.double_value
         return o.tolist()
 
-    # ---------- scanning ----------
+    # scanning
     def _scan_rays(self, rays, max_range, normalize=True):
         pts, t, dirs, normals, valid = lidar.cast(
             self.scene_rc, rays, max_range)
@@ -212,7 +202,7 @@ class App:
         else:
             self._scan_single()
 
-    # ---------- single spinning sensor ----------
+    # single spinning sensor
     def _scan_single(self):
         origin = self._sensor_origin()
         rays, shape = lidar.make_rays(
@@ -234,7 +224,7 @@ class App:
             self.info.text = (f"{len(pts):,} points" if len(pts)
                               else "0 points - raise Max range or widen FOV")
 
-    # ---------- full coverage orbit scan ----------
+    # full coverage orbit scan
     def _scan_full(self):
         center, radius = lidar.bounding_sphere(self.mesh)
         stations = self.s_stations.int_value
@@ -262,7 +252,6 @@ class App:
         rng_eff = lidar.coverage_range(self.full_center, self.full_radius)
         return self._scan_rays(rays, rng_eff, normalize=False)
 
-    # ---------- tick (drives both animations) ----------
     def _on_tick(self):
         if not self.animating:
             return False
@@ -291,7 +280,7 @@ class App:
 
     def _tick_stations(self):
         origin = self.stations[self.station_idx]
-        pts, inten = self._cast_station(origin)   # raw intensity
+        pts, inten = self._cast_station(origin)
         if len(pts):
             self._acc_pts.append(pts)
             self._acc_int.append(inten)
@@ -323,7 +312,7 @@ class App:
         n = 0 if self.last_points is None else len(self.last_points)
         self.info.text = f"{n:,} points"
 
-    # ---------- rendering ----------
+    # rendering
     @staticmethod
     def _colormap(inten):
         # low -> blue, mid -> cyan, high -> yellow
@@ -390,7 +379,7 @@ class App:
         if self.view.scene.has_geometry("mesh"):
             self.view.scene.show_geometry("mesh", show)
 
-    # ---------- export ----------
+    # export
     def _on_save(self):
         if self.last_points is None or len(self.last_points) == 0:
             self.status.text = "Nothing to save yet"
